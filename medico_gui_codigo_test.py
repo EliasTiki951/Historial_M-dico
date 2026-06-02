@@ -4,6 +4,8 @@ import pandas as pd
 from tkinter import messagebox, filedialog
 from contextlib import contextmanager
 from src.infrastructure.settings.config import DBConfig
+from src.infrastructure.settings.logger import get_logger
+from src.infrastructure.settings.logger import get_logger
 
 # Configuración de la ventana
 ctk.set_appearance_mode("Dark")
@@ -19,6 +21,9 @@ class AppMedico(ctk.CTk):
 
         # --- CONFIGURACIÓN DE CONEXIÓN ---
         self.db_config = DBConfig().as_dict()
+        self.logger = get_logger("AppMedico")
+        self.logger.info("Aplicación iniciada con DB host=%s database=%s user=%s",
+                         self.db_config.get("host"), self.db_config.get("database"), self.db_config.get("user"))
 
         # Datos por defecto
         self.medico_cabecera_defecto = "Dr. Julián R. Castellanos"
@@ -136,6 +141,8 @@ class AppMedico(ctk.CTk):
 
     @contextmanager
     def abrir_conexion_db(self):
+        self.logger.debug("Abrir conexión DB host=%s database=%s user=%s",
+                          self.db_config.get("host"), self.db_config.get("database"), self.db_config.get("user"))
         conn = mysql.connector.connect(**self.db_config)
         try:
             yield conn
@@ -145,9 +152,11 @@ class AppMedico(ctk.CTk):
     def ver_historial(self):
         dni = self.entry_dni.get()
         if not dni:
+            self.logger.warning("Intento de búsqueda de historial sin DNI")
             messagebox.showwarning("ALERTA", "Ingrese DNI para búsqueda de expediente.")
             return
         
+        self.logger.info("Búsqueda de historial para DNI=%s", dni)
         try:
             with self.abrir_conexion_db() as conn:
                 cursor = conn.cursor(dictionary=True)
@@ -155,6 +164,7 @@ class AppMedico(ctk.CTk):
                 paciente = cursor.fetchone()
                 
                 if not paciente:
+                    self.logger.warning("Paciente no encontrado para DNI=%s", dni)
                     messagebox.showerror("ERROR", f"Paciente DNI {dni} no registrado.")
                     return
 
@@ -176,6 +186,7 @@ class AppMedico(ctk.CTk):
             txt_hist.pack(padx=25, pady=25, fill="both", expand=True)
 
             if not registros:
+                self.logger.info("No hay registros clínicos para paciente DNI=%s", dni)
                 txt_hist.insert("0.0", "SIN REGISTROS CLÍNICOS PREVIOS.")
             else:
                 for r in registros:
@@ -187,6 +198,7 @@ class AppMedico(ctk.CTk):
                     txt_hist.insert("end", block)
 
         except Exception as e:
+            self.logger.exception("Fallo en lectura de datos para DNI=%s", dni)
             messagebox.showerror("SISTEMA", f"Fallo en lectura de datos: {e}")
 
     def agregar_historial(self):
@@ -198,6 +210,7 @@ class AppMedico(ctk.CTk):
         numero_medico = self.numero_medico_defecto
 
         if not dni or not diagnostico or diagnostico.lower() == "diagnóstico..." or not tratamiento or tratamiento.lower() == "prescripción / tratamiento..." or not medico:
+            self.logger.warning("Intento de agregar historial con campos incompletos para DNI=%s", dni)
             messagebox.showwarning("CAMPOS INCOMPLETOS", "Asegúrese de llenar todos los campos clínicos.")
             return
 
@@ -221,13 +234,16 @@ class AppMedico(ctk.CTk):
                 conn.commit()
 
             self.txt_log.insert("0.0", f"» REGISTRO VINCULADO: DNI {dni}\n")
+            self.logger.info("Historial clínico actualizado para DNI=%s", dni)
             messagebox.showinfo("ÉXITO", "Historial clínico actualizado.")
         except Exception as e:
+            self.logger.exception("Error de inserción en historial para DNI=%s", dni)
             messagebox.showerror("CRÍTICO", f"Error de inserción: {e}")
 
     def guardar_paciente(self):
         nombre, apellido, dni = self.entry_nombre.get(), self.entry_apellido.get(), self.entry_dni.get()
         if not nombre or not dni:
+            self.logger.warning("Intento de guardar paciente sin datos requeridos")
             messagebox.showwarning("DATOS REQUERIDOS", "Nombre y DNI son obligatorios para el ingreso.")
             return
         try:
@@ -236,13 +252,18 @@ class AppMedico(ctk.CTk):
                 cursor.execute("INSERT INTO pacientes (nombre, apellido, dni) VALUES (%s, %s, %s)", (nombre, apellido, dni))
                 conn.commit()
             self.txt_log.insert("0.0", f"» PACIENTE INGRESADO: {nombre} {apellido}\n")
+            self.logger.info("Paciente ingresado: %s %s DNI=%s", nombre, apellido, dni)
             self.actualizar_lista()
         except Exception as e:
+            self.logger.exception("No se pudo registrar paciente DNI=%s", dni)
             messagebox.showerror("DB ERROR", f"No se pudo registrar: {e}")
 
     def importar_desde_excel(self):
         file_path = filedialog.askopenfilename(filetypes=[("Excel files", "*.xlsx *.xls")])
-        if not file_path: return
+        if not file_path:
+            self.logger.info("Importación de Excel cancelada por el usuario")
+            return
+        self.logger.info("Importación de Excel iniciada: %s", file_path)
         try:
             df = pd.read_excel(file_path)
             with self.abrir_conexion_db() as conn:
@@ -252,8 +273,10 @@ class AppMedico(ctk.CTk):
                                  (row['nombre'], row['apellido'], row['dni']))
                 conn.commit()
             self.txt_log.insert("0.0", "» DATA IMPORT: Lote procesado correctamente.\n")
+            self.logger.info("Importación de Excel finalizada: %s", file_path)
             self.actualizar_lista()
         except Exception as e:
+            self.logger.exception("Fallo en importación de Excel: %s", file_path)
             messagebox.showerror("IMPORT ERROR", f"Fallo en lectura de archivo: {e}")
 
     def exportar_a_excel(self):
@@ -261,10 +284,14 @@ class AppMedico(ctk.CTk):
             with self.abrir_conexion_db() as conn:
                 df = pd.read_sql("SELECT * FROM pacientes", conn)
             path = filedialog.asksaveasfilename(defaultextension=".xlsx", initialfile="REPORTE_CLINICO.xlsx")
-            if not path: return
+            if not path:
+                self.logger.info("Exportación a Excel cancelada por el usuario")
+                return
             df.to_excel(path, index=False)
             self.txt_log.insert("0.0", "» REPORTE GENERADO: Archivo guardado.\n")
+            self.logger.info("Reporte exportado a Excel: %s", path)
         except Exception as e:
+            self.logger.exception("Fallo en exportación de reporte a Excel")
             messagebox.showerror("EXPORT ERROR", f"Fallo al generar archivo: {e}")
 
     def actualizar_lista(self):
@@ -281,7 +308,8 @@ class AppMedico(ctk.CTk):
             self.status_indicator.configure(text="● SISTEMA EN LÍNEA", text_color="#00ff9d")
             self.lbl_server_status.configure(text="SERVIDOR ACTIVO", text_color="#00ff9d")
             
-        except mysql.connector.Error:
+        except mysql.connector.Error as e:
+            self.logger.exception("Error de conexión al servidor clínico")
             self.txt_log.delete("1.0", "end")
             self.txt_log.insert("0.0", " [!] SIN CONEXIÓN AL SERVIDOR CLÍNICO\n")
             
